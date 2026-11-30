@@ -192,7 +192,7 @@ static uint8_t button2;                 // Green
 #endif
 
 #ifdef VARIANT_HOVERCAR
-static uint8_t brakePressed;
+volatile uint8_t brakePressed; // Debounced digital brake state
 #endif
 
 #if defined(CRUISE_CONTROL_SUPPORT) || (defined(STANDSTILL_HOLD_ENABLE) && (CTRL_TYP_SEL == FOC_CTRL) && (CTRL_MOD_REQ != SPD_MODE))
@@ -830,13 +830,8 @@ void calcInputCmd(InputStruct *in, int16_t out_min, int16_t out_max) {
 void readInputRaw(void) {
     #ifdef CONTROL_ADC
     if (inIdx == CONTROL_ADC) {
-      #ifdef ADC_ALTERNATE_CONNECT
-        input1[inIdx].raw = adc_buffer.l_rx2;
-        input2[inIdx].raw = adc_buffer.l_tx2;
-      #else
-        input1[inIdx].raw = adc_buffer.l_tx2;
-        input2[inIdx].raw = adc_buffer.l_rx2;
-      #endif
+      input1[inIdx].raw = 0;                  // Brake is read digitally from PA2.
+      input2[inIdx].raw = adc_buffer.l_rx2;    // Hall throttle is on PA3 (ADC2 rank 5).
     }
     #endif
 
@@ -1066,10 +1061,28 @@ void readCommand(void) {
 
     #ifdef VARIANT_HOVERCAR
     if (inIdx == CONTROL_ADC) {
-      brakePressed = (uint8_t)(input1[inIdx].cmd > 50);
-    }
-    else {
-      brakePressed = (uint8_t)(input2[inIdx].cmd < -50);
+      // Debounce the active-low brake switch on PA2.
+      static uint8_t brakeCandidate = 0;
+      static uint8_t brakeStable = 0;
+      static uint32_t brakeCandidateSince = 0;
+      uint8_t brakeRaw;
+      uint32_t now = HAL_GetTick();
+
+      #if TRIKE_BRAKE_ACTIVE_LOW
+        brakeRaw = (HAL_GPIO_ReadPin(TRIKE_BRAKE_PORT, TRIKE_BRAKE_PIN) == GPIO_PIN_RESET);
+      #else
+        brakeRaw = (HAL_GPIO_ReadPin(TRIKE_BRAKE_PORT, TRIKE_BRAKE_PIN) == GPIO_PIN_SET);
+      #endif
+
+      if (brakeRaw != brakeCandidate) {
+        brakeCandidate = brakeRaw;
+        brakeCandidateSince = now;
+      }
+      if ((uint32_t)(now - brakeCandidateSince) >= TRIKE_BRAKE_DEBOUNCE_MS) {
+        brakeStable = brakeCandidate;
+      }
+      brakePressed = brakeStable;
+      input1[inIdx].cmd = brakePressed ? 1000 : 0;
     }
     #endif
 
