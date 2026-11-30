@@ -514,14 +514,14 @@
   #undef  CTRL_MOD_REQ
   #define CTRL_MOD_REQ            VLT_MODE  // HOVERCAR works best in TORQUE Mode. VOLTAGE mode is preffered when freewheeling is not desired when throttle is released.
   #define CONTROL_ADC             0         // use ADC as input. Number indicates priority for dual-input. Disable CONTROL_SERIAL_USART2, FEEDBACK_SERIAL_USART2, DEBUG_SERIAL_USART2!
-  #define SIDEBOARD_SERIAL_USART3 1         // Rx from right sensor board: to use photosensors as buttons. Number indicates priority for dual-input. Comment-out if sideboard is not used!
-  #define FEEDBACK_SERIAL_USART3            // Tx to   right sensor board: for LED battery indication. Comment-out if sideboard is not used!
-
-  #define DUAL_INPUTS                       // ADC*(Primary) + Sideboard_R(Auxiliary). Uncomment this to use Dual-inputs
-  #define PRI_INPUT1              1,  1000, 0, 2500, 0  // Pedal Brake        TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
-  #define PRI_INPUT2              1,   500, 0, 2200, 0  // Pedal Accel        TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
-  #define AUX_INPUT1              2, -1000, 0, 1000, 0  // Sideboard Steer    TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
-  #define AUX_INPUT2              2, -1000, 0, 1000, 0  // Sideboard Speed    TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+  // Single ADC throttle on PA3; PA2 is a digital brake input.
+  // No sideboard, UART, or auxiliary control source is used.
+  #define PRI_INPUT1              0, 0, 0, 0, 0       // Digital brake is handled separately in util.c
+  #define PRI_INPUT2              1, 500, 0, 2200, 0  // Hall throttle: ADC PA3
+  #define TRIKE_BRAKE_PORT        GPIOA
+  #define TRIKE_BRAKE_PIN         GPIO_PIN_2
+  #define TRIKE_BRAKE_ACTIVE_LOW  1
+  #define TRIKE_BRAKE_DEBOUNCE_MS 15
 
   #define SPEED_COEFFICIENT       16384     // 1.0f
   #define STEER_COEFFICIENT       8192      // 0.5f Only active in Sideboard input
@@ -539,19 +539,19 @@
 
   #define MULTI_MODE_DRIVE                  // This option enables the selection of 3 driving modes at start-up using combinations of Brake and Throttle pedals (see below)
   #ifdef MULTI_MODE_DRIVE
-      // BEGINNER MODE:     Power ON + Brake [released] + Throttle [released or pressed]
-      #define MULTI_MODE_DRIVE_M1_MAX   175
-      #define MULTI_MODE_DRIVE_M1_RATE  250
-      #define MULTI_MODE_M1_I_MOT_MAX   4
-      #define MULTI_MODE_M1_N_MOT_MAX   30
+      // Scooter M1 = stock HOVERCAR M2.
+      #define MULTI_MODE_DRIVE_M1_MAX   500
+      #define MULTI_MODE_DRIVE_M1_RATE  300
+      #define MULTI_MODE_M1_I_MOT_MAX   8
+      #define MULTI_MODE_M1_N_MOT_MAX   80
 
-      // INTERMEDIATE MODE: Power ON + Brake [pressed] + Throttle [released]
-      #define MULTI_MODE_DRIVE_M2_MAX   500
-      #define MULTI_MODE_DRIVE_M2_RATE  300
-      #define MULTI_MODE_M2_I_MOT_MAX   8
-      #define MULTI_MODE_M2_N_MOT_MAX   80
+      // Scooter M2 = stock HOVERCAR M3, Field Weakening disabled.
+      #define MULTI_MODE_DRIVE_M2_MAX   1000
+      #define MULTI_MODE_DRIVE_M2_RATE  450
+      #define MULTI_MODE_M2_I_MOT_MAX   I_MOT_MAX
+      #define MULTI_MODE_M2_N_MOT_MAX   N_MOT_MAX
 
-      // ADVANCED MODE:    Power ON + Brake [pressed] + Throttle [pressed]
+      // Scooter M3 = stock HOVERCAR M3, Field Weakening enabled at runtime.
       #define MULTI_MODE_DRIVE_M3_MAX   1000
       #define MULTI_MODE_DRIVE_M3_RATE  450
       #define MULTI_MODE_M3_I_MOT_MAX   I_MOT_MAX
