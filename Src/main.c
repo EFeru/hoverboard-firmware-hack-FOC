@@ -80,7 +80,10 @@ extern uint8_t timeoutFlgSerial;        // Timeout Flag for Rx Serial command: 0
 extern volatile int pwml;               // global variable for pwm left. -1000 to 1000
 extern volatile int pwmr;               // global variable for pwm right. -1000 to 1000
 
-extern uint8_t enable;                  // global variable for motor enable
+extern uint8_t enable;
+#ifdef VARIANT_HOVERCAR
+extern volatile uint8_t brakePressed;
+#endif                  // global variable for motor enable
 
 extern int16_t batVoltage;              // global variable for battery voltage
 
@@ -169,7 +172,6 @@ static int16_t    speed;                // local variable for speed. -1000 to 10
 
 static uint32_t    buzzerTimer_prev = 0;
 static uint32_t    inactivity_timeout_counter;
-static MultipleTap MultipleTapBrake;    // define multiple tap functionality for the Brake pedal
 
 static uint16_t rate = RATE; // Adjustable rate to support multiple drive modes on startup
 
@@ -225,27 +227,35 @@ int main(void) {
   int16_t board_temp_adcFilt  = adc_buffer.temp;
 
   #ifdef MULTI_MODE_DRIVE
-    if (adc_buffer.l_tx2 > input1[0].min + 50 && adc_buffer.l_rx2 > input2[0].min + 50) {
+    // Startup selector: brake released = scooter M1; brake pressed + throttle released = M2;
+    // brake pressed + throttle pressed = M3.
+    uint8_t brakeAtStartup = (HAL_GPIO_ReadPin(TRIKE_BRAKE_PORT, TRIKE_BRAKE_PIN) == GPIO_PIN_RESET);
+    uint8_t throttleAtStartup = (adc_buffer.l_rx2 > input2[0].min + 50);
+
+    if (brakeAtStartup && throttleAtStartup) {
       drive_mode = 2;
       max_speed = MULTI_MODE_DRIVE_M3_MAX;
       rate = MULTI_MODE_DRIVE_M3_RATE;
       rtP_Left.n_max = rtP_Right.n_max = MULTI_MODE_M3_N_MOT_MAX << 4;
       rtP_Left.i_max = rtP_Right.i_max = (MULTI_MODE_M3_I_MOT_MAX * A2BIT_CONV) << 4;
-    } else if (adc_buffer.l_tx2 > input1[0].min + 50) {
+      rtP_Left.b_fieldWeakEna = rtP_Right.b_fieldWeakEna = 1;
+    } else if (brakeAtStartup) {
       drive_mode = 1;
       max_speed = MULTI_MODE_DRIVE_M2_MAX;
       rate = MULTI_MODE_DRIVE_M2_RATE;
       rtP_Left.n_max = rtP_Right.n_max = MULTI_MODE_M2_N_MOT_MAX << 4;
       rtP_Left.i_max = rtP_Right.i_max = (MULTI_MODE_M2_I_MOT_MAX * A2BIT_CONV) << 4;
+      rtP_Left.b_fieldWeakEna = rtP_Right.b_fieldWeakEna = 0;
     } else {
       drive_mode = 0;
       max_speed = MULTI_MODE_DRIVE_M1_MAX;
       rate = MULTI_MODE_DRIVE_M1_RATE;
       rtP_Left.n_max = rtP_Right.n_max = MULTI_MODE_M1_N_MOT_MAX << 4;
       rtP_Left.i_max = rtP_Right.i_max = (MULTI_MODE_M1_I_MOT_MAX * A2BIT_CONV) << 4;
+      rtP_Left.b_fieldWeakEna = rtP_Right.b_fieldWeakEna = 0;
     }
-
-    printf("Drive mode %i selected: max_speed:%i acc_rate:%i \r\n", drive_mode, max_speed, rate);
+    Input_Lim_Init(); // Recalculate input limits after the selected Field Weakening state.
+    printf("Scooter mode M%i selected: max_speed:%i acc_rate:%i\r\n", drive_mode + 1, max_speed, rate);
   #endif
 
   // Loop until button is released
@@ -254,7 +264,8 @@ int main(void) {
   #ifdef MULTI_MODE_DRIVE
     // Wait until triggers are released. Exit if timeout elapses (to unblock if the inputs are not calibrated)
     int iTimeout = 0;
-    while((adc_buffer.l_rx2 + adc_buffer.l_tx2) >= (input1[0].min + input2[0].min) && iTimeout++ < 300) {
+    while(((adc_buffer.l_rx2 > input2[0].min + 50) ||
+           (HAL_GPIO_ReadPin(TRIKE_BRAKE_PORT, TRIKE_BRAKE_PIN) == GPIO_PIN_RESET)) && iTimeout++ < 300) {
       HAL_Delay(10);
     }
   #endif
@@ -289,20 +300,14 @@ int main(void) {
       #endif
 
       #ifdef VARIANT_HOVERCAR
-      if (inIdx == CONTROL_ADC) {                                   // Only use use implementation below if pedals are in use (ADC input)
-        if (speedAvgAbs < 60) {                                     // Check if Hovercar is physically close to standstill to enable Double tap detection on Brake pedal for Reverse functionality
-          multipleTapDet(input1[inIdx].cmd, HAL_GetTick(), &MultipleTapBrake); // Brake pedal in this case is "input1" variable
-        }
-
-        if (input1[inIdx].cmd > 30) {                               // If Brake pedal (input1) is pressed, bring to 0 also the Throttle pedal (input2) to avoid "Double pedal" driving
-          input2[inIdx].cmd = (int16_t)((input2[inIdx].cmd * speedBlend) >> 15);
-          cruiseControl((uint8_t)rtP_Left.b_cruiseCtrlEna);         // Cruise control deactivated by Brake pedal if it was active
-        }
+      if (inIdx == CONTROL_ADC && brakePressed) {
+        input2[inIdx].cmd = (int16_t)((input2[inIdx].cmd * speedBlend) >> 15);
+        cruiseControl((uint8_t)rtP_Left.b_cruiseCtrlEna);
       }
       #endif
 
       #ifdef ELECTRIC_BRAKE_ENABLE
-        electricBrake(speedBlend, MultipleTapBrake.b_multipleTap);  // Apply Electric Brake. Only available and makes sense for TORQUE Mode
+        electricBrake(speedBlend, 0);  // Apply Electric Brake. Only available and makes sense for TORQUE Mode
       #endif
 
       #ifdef VARIANT_HOVERCAR
@@ -326,7 +331,14 @@ int main(void) {
       #endif
 
       // ####### LOW-PASS FILTER #######
-      rateLimiter16(input1[inIdx].cmd, rate, &steerRateFixdt);
+      #ifdef VARIANT_HOVERCAR
+        // Fixed-point rate: 1000 command units over the configured ramp duration.
+        uint16_t brakeRampMs = brakePressed ? TRIKE_BRAKE_RAMP_UP_MS : TRIKE_BRAKE_RAMP_DOWN_MS;
+        uint16_t brakeRampRate = (uint16_t)((1000UL * 16UL * DELAY_IN_MAIN_LOOP) / brakeRampMs);
+        rateLimiter16(input1[inIdx].cmd, brakeRampRate, &steerRateFixdt);
+      #else
+        rateLimiter16(input1[inIdx].cmd, rate, &steerRateFixdt);
+      #endif
       rateLimiter16(input2[inIdx].cmd, rate, &speedRateFixdt);
       filtLowPass32(steerRateFixdt >> 4, FILTER, &steerFixdt);
       filtLowPass32(speedRateFixdt >> 4, FILTER, &speedFixdt);
@@ -343,11 +355,7 @@ int main(void) {
         }
         #endif
 
-        if (!MultipleTapBrake.b_multipleTap) {  // Check driving direction
-          speed = steer + speed;                // Forward driving: in this case steer = Brake, speed = Throttle
-        } else {
-          speed = steer - speed;                // Reverse driving: in this case steer = Brake, speed = Throttle
-        }
+        speed = steer + speed;                // Forward-only: steer is digital brake, speed is throttle.
         steer = 0;                              // Do not apply steering to avoid side effects if STEER_COEFFICIENT is NOT 0
       }
       #endif
@@ -588,7 +596,7 @@ int main(void) {
       beepCount(0, 10, 6);
     } else if (BAT_LVL2_ENABLE && batVoltage < BAT_LVL2) {                                            // 1 beep slow (medium pitch): Low bat 2
       beepCount(0, 10, 30);
-    } else if (BEEPS_BACKWARD && (((cmdR < -50 || cmdL < -50) && speedAvg < 0) || MultipleTapBrake.b_multipleTap)) { // 1 beep fast (high pitch): Backward spinning motors
+    } else if (BEEPS_BACKWARD && ((cmdR < -50 || cmdL < -50) && speedAvg < 0)) { // 1 beep fast (high pitch): Backward spinning motors
       beepCount(0, 5, 1);
       backwardDrive = 1;
     } else {  // do not beep
