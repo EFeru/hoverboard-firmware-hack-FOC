@@ -331,7 +331,14 @@ int main(void) {
       #endif
 
       // ####### LOW-PASS FILTER #######
-      rateLimiter16(input1[inIdx].cmd, rate, &steerRateFixdt);
+      #ifdef VARIANT_HOVERCAR
+        // Fixed-point rate: 1000 command units over the configured ramp duration.
+        uint16_t brakeRampMs = brakePressed ? TRIKE_BRAKE_RAMP_UP_MS : TRIKE_BRAKE_RAMP_DOWN_MS;
+        uint16_t brakeRampRate = (uint16_t)((1000UL * 16UL * DELAY_IN_MAIN_LOOP) / brakeRampMs);
+        rateLimiter16(input1[inIdx].cmd, brakeRampRate, &steerRateFixdt);
+      #else
+        rateLimiter16(input1[inIdx].cmd, rate, &steerRateFixdt);
+      #endif
       rateLimiter16(input2[inIdx].cmd, rate, &speedRateFixdt);
       filtLowPass32(steerRateFixdt >> 4, FILTER, &steerFixdt);
       filtLowPass32(speedRateFixdt >> 4, FILTER, &speedFixdt);
