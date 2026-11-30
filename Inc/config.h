@@ -522,6 +522,8 @@
   #define TRIKE_BRAKE_PIN         GPIO_PIN_2
   #define TRIKE_BRAKE_ACTIVE_LOW  1
   #define TRIKE_BRAKE_DEBOUNCE_MS 15
+  #define TRIKE_BRAKE_RAMP_UP_MS  1000
+  #define TRIKE_BRAKE_RAMP_DOWN_MS 500
 
   #define SPEED_COEFFICIENT       16384     // 1.0f
   #define STEER_COEFFICIENT       8192      // 0.5f Only active in Sideboard input
