@@ -40,7 +40,7 @@ In `trike adaptation/Src/bldc.c`:
 - Those per-motor flags are passed to the FOC models as `rtU_Left.b_motEna` and `rtU_Right.b_motEna`.
 - The physical timer MOE bits are instead set/cleared earlier using only the shared global `enable` and each DC-link current threshold.
 
-Consequently, a channel may be logically disabled at the FOC-model input while its timer's hardware output enable remains asserted whenever global `enable` is true. This is a confirmed safety-architecture defect. The model's exact output values with `b_motEna=0` and the resulting gate signals still need inspection.
+Consequently, a channel may be logically disabled at the FOC-model input while its timer's hardware output enable remains asserted whenever global `enable` is true. This is a confirmed safety-architecture defect. The generated model confirms that `b_motEna` disables selected internal control subsystems and forces the control-mode manager toward OPEN mode. However, the model still reaches the common output stage that writes `DC_phaA/B/C`; the exact numerical outputs with motor disabled must be traced through the selected control mode and startup states. Since `b_motEna` does not clear the corresponding timer MOE, internal FOC disable is not a hardware output inhibit.
 
 ### 3.3 Startup order
 
@@ -52,13 +52,14 @@ In `trike adaptation/Src/main.c`, initialization proceeds through:
 5. input initialization and throttle calibration
 6. `HAL_ADC_Start()`
 
-Thus PWM timer setup/start occurs before ADC conversions are started and before the main loop can perform the normal motor-enable checks. The global software variable `enable` starts at zero, but that alone does not prevent the HAL start routines from asserting MOE.
+Thus PWM timer setup/start occurs before ADC conversions are started and before the main loop can perform the normal motor-enable checks. The global software variable `enable` starts at zero, but that alone does not prevent the HAL start routines from asserting MOE. In addition, the DMA ISR returns immediately for the first 2,000 ADC callbacks while it averages current-sensor offsets; the MOE gating code is below that early return. At 16 kHz this is approximately 125 ms after ADC triggering begins. During that interval the timer MOE state is not corrected by this ISR. The compare registers are initialized to zero and the ISR has not yet written its normal phase compare values, so this window is a confirmed missing software inhibit but **not proof of active phase switching or damaging current**.
 
 ## 4. Open questions — required before root-cause conclusion
 
 - Trace the generated FOC model implementation for `b_motEna=0`: exact values assigned to `DC_phaA/B/C` and all relevant state transitions.
 - Establish the exact STM32 timer channel mapping, CHx/CHxN polarity, idle states, dead-time and gate-driver input polarity for this PCB revision.
 - Determine the first instant at which each timer counter and MOE become active, and the corresponding CCR values.
+- Trace exact generated-model phase outputs when `b_motEna=0`, including the OPEN-mode path and initial state values.
 - Check whether ADC/DMA interrupt can assert MOE before calibration/enable, and whether the first DMA callback occurs before or after ADC start.
 - Trace every write to `enable`, both timer MOE bits, and all six compare registers.
 - Determine whether the failed MOSFET location matches the timer/channel implicated by the code path.
