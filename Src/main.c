@@ -158,6 +158,7 @@ static uint8_t sideboard_leds_R;
   static uint16_t transpotter_counter = 0;
 #endif
 
+#ifndef BALL_PIT_USART
 static int16_t    speed;                // local variable for speed. -1000 to 1000
 #ifndef VARIANT_TRANSPOTTER
   static int16_t  steer;                // local variable for steering. -1000 to 1000
@@ -166,18 +167,21 @@ static int16_t    speed;                // local variable for speed. -1000 to 10
   static int32_t  steerFixdt;           // local fixed-point variable for steering low-pass filter
   static int32_t  speedFixdt;           // local fixed-point variable for speed low-pass filter
 #endif
+#endif
 
 static uint32_t    buzzerTimer_prev = 0;
 static uint32_t    inactivity_timeout_counter;
 static MultipleTap MultipleTapBrake;    // define multiple tap functionality for the Brake pedal
 
+#ifndef BALL_PIT_USART
 static uint16_t rate = RATE; // Adjustable rate to support multiple drive modes on startup
+#endif
 
 #ifdef BALL_PIT_USART
   extern uint8_t ctrlModReq;
   static WheelLimits wheel_limits;
   #ifdef BALL_PIT_RAMP_TRACE
-    // Debugger-readable ring of post-mixer requests and final motor commands.
+    // Travel-direction requests in Q4 RPM and final signed FOC input commands.
     static volatile struct {
       uint32_t tick;
       int16_t request_l, request_r, applied_l, applied_r;
@@ -292,7 +296,9 @@ int main(void) {
           ABS(input1[inIdx].cmd) < 50 && ABS(input2[inIdx].cmd) < 50){
         beepShort(6);                     // make 2 beeps indicating the motor enable
         beepShort(4); HAL_Delay(100);
+        #ifndef BALL_PIT_USART
         steerFixdt = speedFixdt = 0;      // reset filters
+        #endif
         enable = 1;                       // enable motors
         #if defined(DEBUG_SERIAL_USART2) || defined(DEBUG_SERIAL_USART3)
         printf("-- Motors enabled --\r\n");
@@ -346,6 +352,37 @@ int main(void) {
         }
       #endif
 
+      #ifdef BALL_PIT_USART
+        uint32_t now_ms = HAL_GetTick();
+        bool motors_enabled = enable && !rtY_Left.z_errCode && !rtY_Right.z_errCode;
+        wheel_limits_update(&wheel_limits, now_ms, motors_enabled && ctrlModReq == SPD_MODE,
+                            input1[inIdx].cmd, input2[inIdx].cmd, ballPitHardStop);
+        #ifdef INVERT_L_DIRECTION
+        const int left_sign = -1;
+        #else
+        const int left_sign = 1;
+        #endif
+        #ifdef INVERT_R_DIRECTION
+        const int right_sign = 1;
+        #else
+        const int right_sign = -1;
+        #endif
+        pwml = wheel_motor_command(left_sign * wheel_limits.output_q4[0], wheel_limits.gain[0]);
+        pwmr = wheel_motor_command(right_sign * wheel_limits.output_q4[1], wheel_limits.gain[1]);
+        cmdL = left_sign * pwml;
+        cmdR = right_sign * pwmr;
+        #ifdef BALL_PIT_RAMP_TRACE
+          unsigned i = ramp_trace_next;
+          ramp_trace[i].tick = now_ms;
+          ramp_trace[i].request_l = wheel_limits.request_q4[0];
+          ramp_trace[i].request_r = wheel_limits.request_q4[1];
+          ramp_trace[i].applied_l = pwml;
+          ramp_trace[i].applied_r = pwmr;
+          ramp_trace[i].mode = ctrlModReq;
+          ramp_trace[i].enabled = motors_enabled;
+          ramp_trace_next = (i + 1) % (sizeof ramp_trace / sizeof ramp_trace[0]);
+        #endif
+      #else
       // ####### LOW-PASS FILTER #######
       rateLimiter16(input1[inIdx].cmd, rate, &steerRateFixdt);
       rateLimiter16(input2[inIdx].cmd, rate, &speedRateFixdt);
@@ -383,7 +420,7 @@ int main(void) {
       #endif
 
 
-      // Apply motor polarity before limiting the signed speed seen by each controller.
+      // Apply motor polarity.
       #ifdef INVERT_R_DIRECTION
         int16_t right_request = cmdR;
       #else
@@ -394,29 +431,6 @@ int main(void) {
       #else
         int16_t left_request = cmdL;
       #endif
-      #ifdef BALL_PIT_USART
-        uint32_t now_ms = HAL_GetTick();
-        bool motors_enabled = enable && !rtY_Left.z_errCode && !rtY_Right.z_errCode;
-        wheel_limits_update(&wheel_limits, now_ms, motors_enabled && ctrlModReq == SPD_MODE,
-                            left_request, right_request);
-        pwmr = wheel_limits.right_command;
-        pwml = wheel_limits.left_command;
-        if (!wheel_limits.driving) {
-          steerRateFixdt = speedRateFixdt = 0;
-          steerFixdt = speedFixdt = 0;
-        }
-        #ifdef BALL_PIT_RAMP_TRACE
-          unsigned i = ramp_trace_next;
-          ramp_trace[i].tick = now_ms;
-          ramp_trace[i].request_l = left_request;
-          ramp_trace[i].request_r = right_request;
-          ramp_trace[i].applied_l = wheel_limits.left_command;
-          ramp_trace[i].applied_r = wheel_limits.right_command;
-          ramp_trace[i].mode = ctrlModReq;
-          ramp_trace[i].enabled = motors_enabled;
-          ramp_trace_next = (i + 1) % (sizeof ramp_trace / sizeof ramp_trace[0]);
-        #endif
-      #else
         pwmr = right_request;
         pwml = left_request;
       #endif
@@ -647,7 +661,11 @@ int main(void) {
     inactivity_timeout_counter++;
 
     // ####### INACTIVITY TIMEOUT #######
+    #ifdef BALL_PIT_USART
+    if (cmdL != 0 || cmdR != 0) {
+    #else
     if (abs(cmdL) > 50 || abs(cmdR) > 50) {
+    #endif
       inactivity_timeout_counter = 0;
     }
 

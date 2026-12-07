@@ -143,8 +143,10 @@ all: $(BUILD_DIR)/$(TARGET).elf $(BUILD_DIR)/$(TARGET).hex $(BUILD_DIR)/$(TARGET
 HOST_CC ?= cc
 .PHONY: test-wheel-limits
 test-wheel-limits: | $(BUILD_DIR)
-	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -IInc tests/test_wheel_limits.c Src/wheel_limits.c -o $(BUILD_DIR)/test_wheel_limits
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -IInc tests/test_wheel_limits.c Src/wheel_limits.c -lm -o $(BUILD_DIR)/test_wheel_limits
 	$(BUILD_DIR)/test_wheel_limits
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -DBALL_PIT_TRACK_MM=600 -IInc tests/test_wheel_limits.c Src/wheel_limits.c -lm -o $(BUILD_DIR)/test_narrow_track
+	$(BUILD_DIR)/test_narrow_track
 
 PYTHON ?= python3
 SETTINGS_TEST_DIR = $(abspath $(BUILD_DIR))/settings-tests

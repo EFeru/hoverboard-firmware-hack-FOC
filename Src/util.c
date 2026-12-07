@@ -236,7 +236,11 @@ void BLDC_Init(void) {
   rtP_Left.z_ctrlTypSel         = CTRL_TYP_SEL;
   rtP_Left.b_diagEna            = DIAG_ENA;
   rtP_Left.i_max                = (I_MOT_MAX * A2BIT_CONV) << 4;        // fixdt(1,16,4)
+  #ifdef BALL_PIT_USART
+  rtP_Left.n_max                = BALL_PIT_FORWARD_Q4;
+  #else
   rtP_Left.n_max                = N_MOT_MAX << 4;                       // fixdt(1,16,4)
+  #endif
   rtP_Left.b_fieldWeakEna       = FIELD_WEAK_ENA; 
   rtP_Left.id_fieldWeakMax      = (FIELD_WEAK_MAX * A2BIT_CONV) << 4;   // fixdt(1,16,4)
   rtP_Left.a_phaAdvMax          = PHASE_ADV_MAX << 4;                   // fixdt(1,16,4)
@@ -837,7 +841,22 @@ void calcInputCmd(InputStruct *in, int16_t out_min, int16_t out_max) {
   }
 }
 
- /*
+#ifdef BALL_PIT_USART
+static volatile bool hardStopPending;  // A later DMA frame must not erase a short stop pulse.
+bool ballPitHardStop;
+
+static void readBallPitFrame(const volatile SerialCommand *frame) {
+  uint32_t mask = __get_PRIMASK();
+  __disable_irq();
+  ballPitHardStop = hardStopPending || frame->start == BALL_PIT_HARD_STOP_FRAME;
+  hardStopPending = false;
+  input1[inIdx].raw = frame->steer;
+  input2[inIdx].raw = frame->speed;
+  __set_PRIMASK(mask);
+}
+#endif
+
+/*
  * Function to read the Input Raw values from various input devices
  */
 void readInputRaw(void) {
@@ -874,6 +893,8 @@ void readInputRaw(void) {
         }
         input1[inIdx].raw = (ibusL_captured_value[0] - 500) * 2;
         input2[inIdx].raw = (ibusL_captured_value[1] - 500) * 2; 
+      #elif defined(BALL_PIT_USART)
+        readBallPitFrame(&commandL);
       #else
         input1[inIdx].raw = commandL.steer;
         input2[inIdx].raw = commandL.speed;
@@ -888,6 +909,8 @@ void readInputRaw(void) {
         }
         input1[inIdx].raw = (ibusR_captured_value[0] - 500) * 2;
         input2[inIdx].raw = (ibusR_captured_value[1] - 500) * 2; 
+      #elif defined(BALL_PIT_USART)
+        readBallPitFrame(&commandR);
       #else
         input1[inIdx].raw = commandR.steer;
         input2[inIdx].raw = commandR.speed;
@@ -1279,6 +1302,7 @@ void usart_process_debug(uint8_t *userCommand, uint32_t len)
 static volatile struct {
   uint32_t tick;
   int16_t steer, speed;
+  uint16_t header;
 } accepted_frames[128];
 static volatile uint32_t accepted_count;
 #endif
@@ -1314,15 +1338,25 @@ void usart_process_command(SerialCommand *command_in, SerialCommand *command_out
     }
   #else
   uint16_t checksum;
+  #ifdef BALL_PIT_USART
+  bool hard = command_in->start == BALL_PIT_HARD_STOP_FRAME && command_in->steer == 0 && command_in->speed == 0;
+  if (command_in->steer < -1000 || command_in->steer > 1000 || command_in->speed < -1000 || command_in->speed > 1000) return;
+  if (hard || command_in->start == SERIAL_START_FRAME) {
+  #else
   if (command_in->start == SERIAL_START_FRAME) {
+  #endif
     checksum = (uint16_t)(command_in->start ^ command_in->steer ^ command_in->speed);
     if (command_in->checksum == checksum) {
       *command_out = *command_in;
+      #ifdef BALL_PIT_USART
+      if (hard) hardStopPending = true;
+      #endif
       #if defined(BALL_PIT_USART) && defined(BALL_PIT_RAMP_TRACE)
       unsigned slot = accepted_count % (sizeof accepted_frames / sizeof accepted_frames[0]);
       accepted_frames[slot].tick = HAL_GetTick();
       accepted_frames[slot].steer = command_out->steer;
       accepted_frames[slot].speed = command_out->speed;
+      accepted_frames[slot].header = command_out->start;
       ++accepted_count;
       #endif
       if (usart_idx == 2) {             // Sideboard USART2

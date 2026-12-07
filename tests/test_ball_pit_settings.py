@@ -1,4 +1,4 @@
-"""Exercise the actual boot gate, flash reader, UART mapper and mixer in two ARM firmware images."""
+"""Exercise the actual boot gate, flash reader, UART receiver and final motor outputs in two ARM firmware images."""
 import struct
 import sys
 
@@ -11,7 +11,7 @@ FLASH, RAM = 0x08000000, 0x20000000
 PAGE0, ERASE1, HEADER1, JOURNAL1 = 0x10000, 0x18000, 0x20000, 0x30000
 PAGE = 2048
 BLANK = b'\xff' * (256 * 1024)
-DEFAULTS = (12000, 160)  # 15 A × 50 counts/A × 16, 10 RPM × 16
+DEFAULTS = (12000, 835)  # 15 A in controller units; floor(2.5 km/h on 254 mm tyres × 16 RPM units)
 REGS = (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)
 
 
@@ -45,7 +45,8 @@ def fixtures(allow_empty):
     yield 'formatted empty', store(0, []), empty
     yield 'formatted empty on second page', store(1, []), empty
     yield 'complete', store(0, saved), (6000, 80)
-    yield 'tighter current only', store(0, entries(record(2400, 2400))), (2400, 160)
+    yield 'tighter current only', store(0, entries(record(2400, 2400))), (2400, DEFAULTS[1])
+    yield 'saved 10 RPM ceiling', store(0, entries(record(12000, 160))), (12000, 160)
     yield 'tighter speed only', store(0, entries(record(16000, 64))), (12000, 64)
     yield 'newest complete save', store(0, saved + entries(record(16000, 2400))), DEFAULTS
     # The donor transfers the overflowing field first, copies the other fields, then finishes the save.
@@ -148,7 +149,7 @@ class Image:
         assert completed[HEADER1:HEADER1+2] == bytes(2) and completed[PAGE0:PAGE0+PAGE] == BLANK[:PAGE]
         return interrupted, completed
 
-    def boot(self, data, expected, density=256):
+    def boot(self, data, expected, density=256, motion=False):
         cpu = self.cpu(data, density)
         sym = self.symbols
         # Substitute only peripheral setup, pin reads, UART DMA startup, sound and delays.
@@ -177,8 +178,8 @@ class Image:
                 cpu.reg_write(reg, value & 0xffffffff)
             run(sym[name], FLASH + 0xfff0)
             cpu.context_restore(context)
-        def command(steer, speed):
-            raw = struct.pack('<HhhH', 0xabcd, steer, speed, (0xabcd ^ steer ^ speed) & 0xffff)
+        def command(steer, speed, header=0xabcd, corrupt=False):
+            raw = struct.pack('<HhhH', header, steer, speed, (header ^ steer ^ speed ^ corrupt) & 0xffff)
             cpu.mem_write(RAM + 0xa000, raw)
             call('usart_process_command', RAM + 0xa000, sym['commandL'], 2)
         def signed_pair(var):
@@ -201,20 +202,64 @@ class Image:
                 call('readCommand')
                 cmds = signed_pair('input1')[1], signed_pair('input2')[1]
                 assert cmds == ((steer, speed) if expected is not None else (0, 0)), cmds
-                call('mixerFcn', 16*cmds[1], 16*cmds[0], RAM+0xa010, RAM+0xa012)
-                mixed = struct.unpack('<hh', cpu.mem_read(RAM+0xa010, 4))
-                assert mixed == ((2*cmds[1]-cmds[0])//2, (2*cmds[1]+cmds[0])//2)
-        # Re-enter the actual driving loop after the neutral frame and a fresh Forward press.
+        command(0, 0)
+        call('readCommand')
+        for steer, speed, header, corrupt in ((1, 0, 0xabce, False), (0, 0, 0xabce, True),
+                                              (0, 0, 0xabcf, False), (0, -1001, 0xabcd, False)):
+            before = bytes(cpu.mem_read(sym['commandL'], 8))
+            cpu.mem_write(sym['timeoutCntSerial_L'], struct.pack('<H', 77))
+            command(steer, speed, header, corrupt)
+            assert bytes(cpu.mem_read(sym['commandL'], 8)) == before
+            assert struct.unpack('<H', cpu.mem_read(sym['timeoutCntSerial_L'], 2))[0] == 77
+        command(0, 0, 0xabce)
+        assert bytes(cpu.mem_read(sym['commandL'], 8)) == bytes.fromhex('ce ab 00 00 00 00 ce ab')
+        command(0, 1000)  # two ISR deliveries before the foreground gets its turn
+        call('readCommand')
+        assert cpu.mem_read(sym['ballPitHardStop'], 1)[0] == 1
+        call('readCommand')
+        assert cpu.mem_read(sym['ballPitHardStop'], 1)[0] == 0
         cpu.context_restore(dispatch)
         command(0, 1000)
         run(sym['readCommand'], sym['wheel_limits_update'])
         assert bool(cpu.mem_read(sym['enable'], 1)[0]) == (expected is not None)
-        left = struct.unpack('<i', struct.pack('<I', cpu.reg_read(REGS[3])))[0]
-        right, = struct.unpack('<i', cpu.mem_read(cpu.reg_read(UC_ARM_REG_SP), 4))
-        if expected is None:
-            assert (left, right) == (0, 0)
-        else:
-            assert left > 0 > right
+        assert cpu.reg_read(REGS[3]) == 0
+        assert struct.unpack('<i', cpu.mem_read(cpu.reg_read(UC_ARM_REG_SP), 4))[0] == (1000 if expected else 0)
+
+        if motion:
+            # Feed real frames, run the real foreground loop down to the two PWM variables,
+            # and decode their targets with the motor model's signed fixed-point conversion.
+            gain = expected[1] * 32 // 125
+            tick = 0
+            def cycle(steer, speed, header=0xabcd):
+                nonlocal tick
+                tick += 25
+                cpu.context_restore(dispatch)
+                cpu.mem_write(sym['uwTick'], struct.pack('<I', tick))
+                command(steer, speed, header)
+                run(sym['readCommand'], sym['sideboardLeds'])
+                left, right = (struct.unpack('<i', cpu.mem_read(sym[v], 4))[0] for v in ('pwml', 'pwmr'))
+                return (left * gain >> 8, -(right * gain >> 8))
+            for _ in range(520):
+                wheels = cycle(0, 1000)
+            assert wheels == (832, 832), wheels
+            for _ in range(380):
+                wheels = cycle(0, -500)  # full reverse from the ESP32
+            assert wheels == (-167, -167), wheels
+            for _ in range(160):
+                wheels = cycle(0, -250)
+            assert wheels == (-83, -83), wheels
+            for _ in range(200):
+                wheels = cycle(1000, 0)
+            assert wheels[0] == -wheels[1] and 0 < wheels[0] <= 39, wheels
+            for header, bounds in ((0xabcd, (97, 104)), (0xabce, (75, 81))):
+                for _ in range(580):
+                    wheels = cycle(0, 1000)
+                assert wheels == (832, 832)
+                for n in range(1, 140):
+                    wheels = cycle(0, 0, header)
+                    if wheels == (0, 0):
+                        break
+                assert bounds[0] <= n <= bounds[1], (hex(header), n)
         if 'saveConfig' in sym:
             call('saveConfig')
         assert bytes(cpu.mem_read(FLASH+PAGE0, len(BLANK)-PAGE0)) == data[PAGE0:]
@@ -235,6 +280,7 @@ if __name__ == '__main__':
             except Exception as exc:
                 raise AssertionError(f'{path}: {name}') from exc
         image.boot(store(0, entries(record())), None, density=128)
+        image.boot(store(0, entries(record(12000, 2400))), DEFAULTS, motion=True)
         assert not {'EE_Init', 'EE_WriteVariable', 'HAL_FLASH_Program', 'HAL_FLASHEx_Erase',
                     'updateCurSpdLim', 'adcCalibLim'}.intersection(image.symbols)
         print(f'{len(cases)} storage fixtures passed twice, plus wrong density; empty defaults = {allow_empty}')

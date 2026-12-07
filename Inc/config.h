@@ -168,7 +168,6 @@
     #error BALL_PIT_ALLOW_EMPTY_SETTINGS must be 0 or 1.
   #endif
   #define CTRL_MOD_REQ  SPD_MODE
-  #define N_MOT_MAX     BALL_PIT_MAX_RPM
 #else
   #define CTRL_MOD_REQ  VLT_MODE        // [-] Control mode request: OPEN_MODE, VLT_MODE (default), SPD_MODE, TRQ_MODE. SPD_MODE and TRQ_MODE require FOC.
   #define N_MOT_MAX     1000            // [rpm] Maximum motor speed limit

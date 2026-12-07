@@ -1,72 +1,101 @@
 #include "wheel_limits.h"
 
-#define FULL_COMMAND 1000
-#define SPEED_CAP_Q4 (16 * BALL_PIT_MAX_RPM)
-#define RATE_Q4_PER_S (16 * BALL_PIT_RAMP_RPM_PER_S)
+#include <stdlib.h>
+#include <string.h>
 
-_Static_assert(BALL_PIT_MAX_RPM > 0 && BALL_PIT_MAX_RPM <= 2047, "RPM cap must fit signed Q4");
-_Static_assert(BALL_PIT_RAMP_RPM_PER_S > 0 && BALL_PIT_RAMP_RPM_PER_S <= 2047, "invalid ramp rate");
+// The controller accepts sixteenths of an RPM. Retain three decimal places below that
+// resolution while shaping the trajectory so small jerk steps accumulate at low speeds.
+enum { SUB_Q4 = 1000, UNITS_PER_RPM = 16 * SUB_Q4, FULL = 1000, REMOTE_REVERSE = 500 };
+_Static_assert(BALL_PIT_TRACK_MM > 0 && BALL_PIT_TRACK_MM <= 65535, "invalid drive track");
+_Static_assert(BRAKE_SAMPLES * WHEEL_TICK_MS == BRAKE_RISE_MS, "non-integral braking window");
 
-// Same signed rounding as the generated FOC speed conversion (BLDC_controller.c).
-static int target_q4(int command, uint16_t gain) {
-  return (command * gain) >> 8;
+static int min_int(int a, int b) { return a < b ? a : b; }
+static int clamp(int x, int lo, int hi) { return x < lo ? lo : x > hi ? hi : x; }
+
+bool wheel_limits_init(WheelLimits *l, int16_t left, int16_t right) {
+  *l = (WheelLimits){0};
+  if (left <= 0 || right <= 0 || left > BALL_PIT_FORWARD_Q4 || right > BALL_PIT_FORWARD_Q4) return false;
+  l->gain[0] = left * 32 / 125;
+  l->gain[1] = right * 32 / 125;
+  // With these scales every Q4 speed through this symmetric ceiling is encodable on both motors.
+  int gain = min_int(l->gain[0], l->gain[1]);
+  l->forward_q4 = FULL * gain / 256;
+  l->reverse_q4 = min_int(l->forward_q4, (int)(BALL_PIT_REVERSE_KMH * 16 / (3.6 * WHEEL_MPS_PER_RPM)));
+  // Half of the differential wheel RPM = yaw (deg/s) × track / (6 × tyre diameter).
+  l->pivot_q4 = min_int(l->reverse_q4, (int)(16 * BALL_PIT_TURN_DEG_S * BALL_PIT_TRACK_MM / (6 * BALL_PIT_TYRE_MM)));
+  return l->forward_q4 > 0;
 }
 
-bool wheel_limits_init(WheelLimits *limits, int16_t left_scale_q4, int16_t right_scale_q4) {
-  *limits = (WheelLimits){0};
-  if (left_scale_q4 <= 0 || right_scale_q4 <= 0) return false;
-  limits->left_gain = (left_scale_q4 * 32) / 125;
-  limits->right_gain = (right_scale_q4 * 32) / 125;
-  if (!limits->left_gain || !limits->right_gain) return false;
-
-  // Adjacent commands differ by at most ceil(gain / 256) units of 1/16 RPM.
-  unsigned max_gain = limits->left_gain > limits->right_gain ? limits->left_gain : limits->right_gain;
-  unsigned gap_q4 = (max_gain + 255) / 256;
-  if (gap_q4 > SPEED_CAP_Q4) return false;
-  limits->period_ms = (gap_q4 * 1000 + RATE_Q4_PER_S - 1) / RATE_Q4_PER_S;
-  return true;
+int16_t wheel_motor_command(int target_q4, unsigned gain) {
+  if (!target_q4 || !gain) return 0;
+  // ceil(target × 256 / gain) inverts the controller's signed arithmetic right shift.
+  return (target_q4 * 256 + (target_q4 > 0 ? (int)gain - 1 : 0)) / (int)gain;
 }
 
-static int16_t advance_wheel(int previous, int request, uint16_t gain, int budget_q4) {
-  if (request > FULL_COMMAND) request = FULL_COMMAND;
-  if (request < -FULL_COMMAND) request = -FULL_COMMAND;
-  if (previous * request < 0) request = 0;  // publish neutral on every normal reversal
-
-  int direction = request < previous ? -1 : 1;
-  int bound_q4 = direction * target_q4(previous, gain) + budget_q4;
-  if (bound_q4 > SPEED_CAP_Q4) bound_q4 = SPEED_CAP_Q4;
-
-  // Find the farthest encoded command toward the request within both RPM bounds.
-  // The conversion is monotone, including its plateaus and unequal step sizes.
-  int low = 0;
-  int high = direction * (request - previous);
-  while (low < high) {
-    int step = (low + high + 1) / 2;
-    int candidate = previous + direction * step;
-    if (direction * target_q4(candidate, gain) <= bound_q4) {
-      low = step;
-    } else {
-      high = step - 1;
-    }
-  }
-  int command = previous + direction * low;
-  return target_q4(command, gain) == 0 ? 0 : command;
+static void mix_targets(WheelLimits *l, int steer, int speed) {
+  int yaw = clamp(steer, -FULL, FULL) * l->pivot_q4 / FULL;
+  // The existing ESP32 sends -500 at full reverse. Preserve proportional throttle below it.
+  int straight = speed < 0 ? clamp(speed, -REMOTE_REVERSE, 0) * l->reverse_q4 / REMOTE_REVERSE
+                           : clamp(speed, 0, FULL) * l->forward_q4 / FULL;
+  straight = clamp(straight, -l->reverse_q4 + abs(yaw), l->forward_q4 - abs(yaw));
+  l->request_q4[0] = straight + yaw;
+  l->request_q4[1] = straight - yaw;
 }
 
-void wheel_limits_update(WheelLimits *limits, uint32_t now_ms, bool drive,
-                         int16_t left_request, int16_t right_request) {
-  if (!drive || !limits->period_ms || !limits->driving) {
-    limits->left_command = 0;
-    limits->right_command = 0;
-    limits->last_step_ms = now_ms;
-    limits->driving = drive && limits->period_ms != 0;
+void wheel_limits_update(WheelLimits *l, uint32_t now, bool drive,
+                         int16_t steer, int16_t speed, bool hard_stop) {
+  if (!drive || !l->forward_q4) {
+    if (l->driving) memset(&l->ramp, 0, sizeof l->ramp);
+    l->driving = false;
+    l->request_q4[0] = l->request_q4[1] = l->output_q4[0] = l->output_q4[1] = 0;
     return;
   }
-  if (now_ms - limits->last_step_ms < limits->period_ms) return;
+  WheelRamp *r = &l->ramp;
+  if (hard_stop) r->hard_stop = true;
+  mix_targets(l, steer, speed);
+  // Bring both wheels to rest before reversing an occupied wheel's direction.
+  if (r->hard_stop || (int64_t)l->request_q4[0] * r->sum[0] < 0 ||
+                      (int64_t)l->request_q4[1] * r->sum[1] < 0)
+    l->request_q4[0] = l->request_q4[1] = 0;
+  if (!l->driving) {
+    l->driving = true;
+    l->last_step_ms = now;
+    return;
+  }
+  if (now - l->last_step_ms < WHEEL_TICK_MS) return;
+  l->last_step_ms = now;  // A missed tick cannot buy a larger jump.
 
-  // Spend one period, even after a late loop. Discard elapsed time while parked.
-  int budget_q4 = limits->period_ms * RATE_Q4_PER_S / 1000;
-  limits->left_command = advance_wheel(limits->left_command, left_request, limits->left_gain, budget_q4);
-  limits->right_command = advance_wheel(limits->right_command, right_request, limits->right_gain, budget_q4);
-  limits->last_step_ms = now_ms;
+  const int accel = BALL_PIT_ACCEL_RPM_S * UNITS_PER_RPM * WHEEL_TICK_MS / 1000;
+  const int normal = (int)(BALL_PIT_NORMAL_DECEL / WHEEL_MPS_PER_RPM * UNITS_PER_RPM * WHEEL_TICK_MS / 1000);
+  const int hard = (int)(BALL_PIT_HARD_DECEL / WHEEL_MPS_PER_RPM * UNITS_PER_RPM * WHEEL_TICK_MS / 1000);
+  int brake = r->hard_stop ? hard : normal;
+  unsigned previous = (r->head + BRAKE_SAMPLES - 1) % BRAKE_SAMPLES;
+  int delta[2], numerator = 1, denominator = 1;
+  for (unsigned w = 0; w < 2; ++w) {
+    int raw = r->history[previous][w];
+    delta[w] = l->request_q4[w] * SUB_Q4 - raw;
+    if (!delta[w]) continue;
+    int direction = delta[w] > 0 ? 1 : -1;
+    int budget = direction * raw < 0 ? brake : accel;
+    // The change in slope of a moving average is (new step - departing step) / N.
+    // Bound that difference even across throttle changes and a normal-to-hard escalation.
+    int old_step = r->history[r->head][w] - r->retired[w];
+    budget = clamp(brake + direction * old_step, 0, budget);
+    // One fraction for the pair keeps every intermediate point inside the yaw envelope.
+    if ((int64_t)budget * denominator < (int64_t)numerator * abs(delta[w])) {
+      numerator = budget;
+      denominator = abs(delta[w]);
+    }
+  }
+  for (unsigned w = 0; w < 2; ++w) {
+    int next = r->history[previous][w] + (int64_t)delta[w] * numerator / denominator;
+    r->retired[w] = r->history[r->head][w];
+    r->history[r->head][w] = next;
+    r->sum[w] += next - r->retired[w];
+    l->output_q4[w] = r->sum[w] / (BRAKE_SAMPLES * SUB_Q4);
+  }
+  r->head = (r->head + 1) % BRAKE_SAMPLES;
+  // Keep the hard envelope through the final change of slope back to standstill.
+  if (!r->sum[0] && !r->sum[1] && !r->retired[0] && !r->retired[1] && !hard_stop)
+    r->hard_stop = false;
 }
