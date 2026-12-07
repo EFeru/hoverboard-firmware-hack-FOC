@@ -173,6 +173,20 @@ static MultipleTap MultipleTapBrake;    // define multiple tap functionality for
 
 static uint16_t rate = RATE; // Adjustable rate to support multiple drive modes on startup
 
+#ifdef BALL_PIT_USART
+  extern uint8_t ctrlModReq;
+  static WheelLimits wheel_limits;
+  #ifdef BALL_PIT_RAMP_TRACE
+    // Debugger-readable ring of post-mixer requests and final motor commands.
+    static volatile struct {
+      uint32_t tick;
+      int16_t request_l, request_r, applied_l, applied_r;
+      uint8_t mode, enabled;
+    } ramp_trace[128];
+    static volatile unsigned ramp_trace_next;
+  #endif
+#endif
+
 #ifdef MULTI_MODE_DRIVE
   static uint8_t drive_mode;
   static uint16_t max_speed;
@@ -214,6 +228,12 @@ int main(void) {
   HAL_GPIO_WritePin(OFF_PORT, OFF_PIN, GPIO_PIN_SET);   // Activate Latch
   Input_Lim_Init();   // Input Limitations Init
   Input_Init();       // Input Init
+
+#ifdef BALL_PIT_USART
+  rtP_Left.n_max = MIN(rtP_Left.n_max, BALL_PIT_MAX_RPM * 16);
+  rtP_Right.n_max = MIN(rtP_Right.n_max, BALL_PIT_MAX_RPM * 16);
+  bool limits_ready = wheel_limits_init(&wheel_limits, rtP_Left.n_max, rtP_Right.n_max);
+#endif
 
   HAL_ADC_Start(&hadc1);
   HAL_ADC_Start(&hadc2);
@@ -267,7 +287,10 @@ int main(void) {
 
     #ifndef VARIANT_TRANSPOTTER
       // ####### MOTOR ENABLING: Only if the initial input is very small (for SAFETY) #######
-      if (enable == 0 && !rtY_Left.z_errCode && !rtY_Right.z_errCode && 
+      if (enable == 0 && !rtY_Left.z_errCode && !rtY_Right.z_errCode &&
+          #ifdef BALL_PIT_USART
+          limits_ready &&
+          #endif
           ABS(input1[inIdx].cmd) < 50 && ABS(input2[inIdx].cmd) < 50){
         beepShort(6);                     // make 2 beeps indicating the motor enable
         beepShort(4); HAL_Delay(100);
@@ -362,16 +385,42 @@ int main(void) {
       #endif
 
 
-      // ####### SET OUTPUTS (if the target change is less than +/- 100) #######
+      // Apply motor polarity before limiting the signed speed seen by each controller.
       #ifdef INVERT_R_DIRECTION
-        pwmr = cmdR;
+        int16_t right_request = cmdR;
       #else
-        pwmr = -cmdR;
+        int16_t right_request = -cmdR;
       #endif
       #ifdef INVERT_L_DIRECTION
-        pwml = -cmdL;
+        int16_t left_request = -cmdL;
       #else
-        pwml = cmdL;
+        int16_t left_request = cmdL;
+      #endif
+      #ifdef BALL_PIT_USART
+        uint32_t now_ms = HAL_GetTick();
+        bool motors_enabled = enable && !rtY_Left.z_errCode && !rtY_Right.z_errCode;
+        wheel_limits_update(&wheel_limits, now_ms, motors_enabled && ctrlModReq == SPD_MODE,
+                            left_request, right_request);
+        pwmr = wheel_limits.right_command;
+        pwml = wheel_limits.left_command;
+        if (!wheel_limits.driving) {
+          steerRateFixdt = speedRateFixdt = 0;
+          steerFixdt = speedFixdt = 0;
+        }
+        #ifdef BALL_PIT_RAMP_TRACE
+          unsigned i = ramp_trace_next;
+          ramp_trace[i].tick = now_ms;
+          ramp_trace[i].request_l = left_request;
+          ramp_trace[i].request_r = right_request;
+          ramp_trace[i].applied_l = wheel_limits.left_command;
+          ramp_trace[i].applied_r = wheel_limits.right_command;
+          ramp_trace[i].mode = ctrlModReq;
+          ramp_trace[i].enabled = motors_enabled;
+          ramp_trace_next = (i + 1) % (sizeof ramp_trace / sizeof ramp_trace[0]);
+        #endif
+      #else
+        pwmr = right_request;
+        pwml = left_request;
       #endif
     #endif
 

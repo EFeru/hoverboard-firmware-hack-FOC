@@ -105,6 +105,7 @@ To explore the controller without a Matlab/Simulink installation click on the li
 ---
 ## Example Variants
 
+- **BALL_PIT_USART** applies a 10 RPM ceiling and a provisional 5 RPM/s ramp to each wheel after steering and speed are mixed. Build with `pio run -e BALL_PIT_USART`. The automated ramp test runs with `make test-wheel-limits`. [Limit settings](Inc/wheel_limits.h)
 - **VARIANT_ADC**: The motors are controlled by two potentiometers connected to the Left sensor cable (long wired)
 - **VARIANT_USART**: The motors are controlled via serial protocol (e.g. on USART3 right sensor cable, the short wired cable). The commands can be sent from an Arduino. Check out the [hoverserial.ino](/Arduino/hoverserial) as an example sketch.
 - **VARIANT_NUNCHUK**: Wii Nunchuk offers one hand control for throttle, braking and steering. This was one of the first input device used for electric armchairs or bottle crates.

@@ -39,6 +39,7 @@ Src/system_stm32f1xx.c \
 Src/setup.c \
 Src/control.c \
 Src/comms.c \
+Src/wheel_limits.c \
 Src/util.c \
 Src/main.c \
 Src/bldc.c \
@@ -136,6 +137,12 @@ LDFLAGS = $(MCU) -specs=nano.specs -T$(LDSCRIPT) $(LIBDIR) $(LIBS) -Wl,-Map=$(BU
 
 # default action: build all
 all: $(BUILD_DIR)/$(TARGET).elf $(BUILD_DIR)/$(TARGET).hex $(BUILD_DIR)/$(TARGET).bin
+
+HOST_CC ?= cc
+.PHONY: test-wheel-limits
+test-wheel-limits: | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -IInc tests/test_wheel_limits.c Src/wheel_limits.c -o $(BUILD_DIR)/test_wheel_limits
+	$(BUILD_DIR)/test_wheel_limits
 
 
 #######################################
