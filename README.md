@@ -106,6 +106,9 @@ To explore the controller without a Matlab/Simulink installation click on the li
 ## Example Variants
 
 - **BALL_PIT_USART** applies a 10 RPM ceiling and a provisional 5 RPM/s ramp to each wheel after steering and speed are mixed. Build with `pio run -e BALL_PIT_USART`. The automated ramp test runs with `make test-wheel-limits`. [Limit settings](Inc/wheel_limits.h)
+  - This profile reads the GD32F103RC donor settings at boot. It requires a complete single-pair USART save, keeps the tighter speed and motor-current limits, and maps raw UART zero to zero on both axes. The separate `BALL_PIT_USART_EMPTY_DONOR` build permits defaults for a donor commissioned with empty storage.
+  - A PlatformIO ST-LINK upload saves and verifies a full 256 KiB backup under `.donor-backups/`, checks the attached donor against the selected image, and verifies the settings region again after programming. The preflight uses a native C compiler (`cc` or `HOST_CC`). [Upload code](tools/upload_ball_pit.py)
+  - `make test-ball-pit-settings` runs the two boot policies, original donor rollover, UART neutral and upload tests. It uses the ARM toolchain, Python with Unicorn 2.1 and pyelftools, and the native C compiler. [Settings tests](tests/test_ball_pit_settings.py)
 - **VARIANT_ADC**: The motors are controlled by two potentiometers connected to the Left sensor cable (long wired)
 - **VARIANT_USART**: The motors are controlled via serial protocol (e.g. on USART3 right sensor cable, the short wired cable). The commands can be sent from an Arduino. Check out the [hoverserial.ino](/Arduino/hoverserial) as an example sketch.
 - **VARIANT_NUNCHUK**: Wii Nunchuk offers one hand control for throttle, braking and steering. This was one of the first input device used for electric armchairs or bottle crates.

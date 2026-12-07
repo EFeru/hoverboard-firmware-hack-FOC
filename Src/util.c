@@ -131,7 +131,7 @@ static int16_t INPUT_MAX;             // [-] Input target maximum limitation
 static int16_t INPUT_MIN;             // [-] Input target minimum limitation
 
 
-#if !defined(VARIANT_HOVERBOARD) && !defined(VARIANT_TRANSPOTTER)
+#if !defined(VARIANT_HOVERBOARD) && !defined(VARIANT_TRANSPOTTER) && !defined(BALL_PIT_USART)
   static uint8_t  cur_spd_valid  = 0;
   static uint8_t  inp_cal_valid  = 0;
 #endif
@@ -273,7 +273,8 @@ void Input_Lim_Init(void) {     // Input Limitations - ! Do NOT touch !
   }
 }
 
-void Input_Init(void) {
+bool Input_Init(void) {
+  bool settings_valid = true;
   #if defined(CONTROL_PPM_LEFT) || defined(CONTROL_PPM_RIGHT)
     PPM_Init();
   #endif
@@ -297,7 +298,15 @@ void Input_Init(void) {
     UART_DisableRxErrors(&huart3);
   #endif
 
-  #if !defined(VARIANT_HOVERBOARD) && !defined(VARIANT_TRANSPOTTER)
+  #if defined(BALL_PIT_USART)
+    BallPitSettings limits = {rtP_Left.i_max, rtP_Left.n_max};
+    settings_valid = EE_ReadBallPitSettings(&limits);
+    input1[0].typ = input2[0].typ = settings_valid ? BALL_PIT_UART_TYPE : 0;
+    if (settings_valid) {
+      rtP_Left.i_max = rtP_Right.i_max = limits.current_q4;
+      rtP_Left.n_max = rtP_Right.n_max = limits.speed_q4;
+    }
+  #elif !defined(VARIANT_HOVERBOARD) && !defined(VARIANT_TRANSPOTTER)
     uint16_t writeCheck, readVal;
     HAL_FLASH_Unlock();
     EE_Init();            /* EEPROM Init */
@@ -396,6 +405,7 @@ void Input_Init(void) {
     LCD_SetLocation(&lcd,  8, 0); LCD_WriteString(&lcd, "m(");
     LCD_SetLocation(&lcd, 14, 0); LCD_WriteString(&lcd, "m)");
   #endif
+  return settings_valid;
 }
 
 /**
@@ -487,6 +497,7 @@ void calcAvgSpeed(void) {
     speedAvgAbs   = abs(speedAvg);
 }
 
+#ifndef BALL_PIT_USART
  /*
  * Auto-calibration of the ADC Limits
  * This function finds the Minimum, Maximum, and Middle for the ADC input
@@ -659,6 +670,8 @@ void updateCurSpdLim(void) {
 
 #endif
 }
+
+#endif
 
  /*
  * Standstill Hold Function
@@ -1261,6 +1274,15 @@ void usart_process_debug(uint8_t *userCommand, uint32_t len)
 
 #endif // SERIAL_DEBUG
 
+#if defined(BALL_PIT_USART) && defined(BALL_PIT_RAMP_TRACE)
+// Read over SWD to time drive withdrawal from the last command the board accepted.
+static volatile struct {
+  uint32_t tick;
+  int16_t steer, speed;
+} accepted_frames[128];
+static volatile uint32_t accepted_count;
+#endif
+
 /*
  * Process command Rx data
  * - if the command_in data is valid (correct START_FRAME and checksum) copy the command_in to command_out
@@ -1296,6 +1318,13 @@ void usart_process_command(SerialCommand *command_in, SerialCommand *command_out
     checksum = (uint16_t)(command_in->start ^ command_in->steer ^ command_in->speed);
     if (command_in->checksum == checksum) {
       *command_out = *command_in;
+      #if defined(BALL_PIT_USART) && defined(BALL_PIT_RAMP_TRACE)
+      unsigned slot = accepted_count % (sizeof accepted_frames / sizeof accepted_frames[0]);
+      accepted_frames[slot].tick = HAL_GetTick();
+      accepted_frames[slot].steer = command_out->steer;
+      accepted_frames[slot].speed = command_out->speed;
+      ++accepted_count;
+      #endif
       if (usart_idx == 2) {             // Sideboard USART2
         #ifdef CONTROL_SERIAL_USART2
         timeoutFlgSerial_L = 0;         // Clear timeout flag
@@ -1532,7 +1561,7 @@ void saveConfig() {
       HAL_FLASH_Lock();
     }
   #endif
-  #if !defined(VARIANT_HOVERBOARD) && !defined(VARIANT_TRANSPOTTER)
+  #if !defined(VARIANT_HOVERBOARD) && !defined(VARIANT_TRANSPOTTER) && !defined(BALL_PIT_USART)
     if (inp_cal_valid || cur_spd_valid) {
       #if defined(DEBUG_SERIAL_USART2) || defined(DEBUG_SERIAL_USART3)
         printf("Saving configuration to EEprom\r\n");

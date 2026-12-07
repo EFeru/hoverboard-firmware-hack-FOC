@@ -42,6 +42,20 @@
 /* Includes ------------------------------------------------------------------*/
 #include "eeprom.h"
 
+#ifdef BALL_PIT_USART
+#include "config.h"
+// The uploader reads this same policy from the candidate ELF before touching the board.
+static const BallPitPolicy ball_pit_policy = {FLASH_WRITE_KEY, BALL_PIT_ALLOW_EMPTY_SETTINGS};
+_Static_assert(FLASH_PAGE_SIZE == BALL_PIT_PAGE_BYTES && PAGE0_BASE_ADDRESS - FLASH_BASE == BALL_PIT_PAGE0 &&
+               PAGE1_ID - FLASH_BASE == BALL_PIT_LEGACY_ERASE1 && PAGE1_BASE_ADDRESS - FLASH_BASE == BALL_PIT_HEADER1 &&
+               EEPROM_START_ADDRESS + PAGE1 * PAGE_SIZE - FLASH_BASE == BALL_PIT_JOURNAL1, "Unsupported donor layout");
+
+bool EE_ReadBallPitSettings(BallPitSettings *limits) {
+  return ball_pit_read_settings((const volatile uint16_t *)FLASH_BASE,
+                                *(const volatile uint16_t *)FLASH_SIZE_DATA_REGISTER,
+                                &ball_pit_policy, limits);
+}
+#else
 /* Private typedef -----------------------------------------------------------*/
 /* Private define ------------------------------------------------------------*/
 /* Private macro -------------------------------------------------------------*/
@@ -727,4 +741,5 @@ static uint16_t EE_PageTransfer(uint16_t VirtAddress, uint16_t Data)
   * @}
   */
 
+#endif
 /************************ (C) COPYRIGHT STMicroelectronics *****END OF FILE****/

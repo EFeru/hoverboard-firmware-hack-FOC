@@ -39,6 +39,7 @@ Src/system_stm32f1xx.c \
 Src/setup.c \
 Src/control.c \
 Src/comms.c \
+Src/ball_pit_settings.c \
 Src/wheel_limits.c \
 Src/util.c \
 Src/main.c \
@@ -108,6 +109,7 @@ C_INCLUDES =  \
 ASFLAGS = $(MCU) $(AS_DEFS) $(AS_INCLUDES) $(OPT) -Wall -fdata-sections -ffunction-sections
 
 CFLAGS = $(MCU) $(C_DEFS) $(C_INCLUDES) $(OPT) -Wall -fdata-sections -ffunction-sections -std=gnu11
+CFLAGS += $(EXTRA_CFLAGS)
 
 ifeq ($(DEBUG), 1)
 CFLAGS += -g -gdwarf-2
@@ -143,6 +145,16 @@ HOST_CC ?= cc
 test-wheel-limits: | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -IInc tests/test_wheel_limits.c Src/wheel_limits.c -o $(BUILD_DIR)/test_wheel_limits
 	$(BUILD_DIR)/test_wheel_limits
+
+PYTHON ?= python3
+SETTINGS_TEST_DIR = $(abspath $(BUILD_DIR))/settings-tests
+.PHONY: test-ball-pit-settings
+test-ball-pit-settings:
+	$(MAKE) VARIANT=BALL_PIT_USART BUILD_DIR="$(SETTINGS_TEST_DIR)/saved" EXTRA_CFLAGS= all
+	$(MAKE) VARIANT=BALL_PIT_USART BUILD_DIR="$(SETTINGS_TEST_DIR)/empty" EXTRA_CFLAGS=-DBALL_PIT_ALLOW_EMPTY_SETTINGS=1 all
+	$(MAKE) VARIANT=VARIANT_USART BUILD_DIR="$(SETTINGS_TEST_DIR)/donor" EXTRA_CFLAGS= all
+	$(PYTHON) tests/test_ball_pit_settings.py "$(SETTINGS_TEST_DIR)/saved/hover.elf" "$(SETTINGS_TEST_DIR)/empty/hover.elf" "$(SETTINGS_TEST_DIR)/donor/hover.elf"
+	$(PYTHON) tests/test_ball_pit_upload.py "$(SETTINGS_TEST_DIR)/saved/hover.elf" "$(SETTINGS_TEST_DIR)/empty/hover.elf"
 
 
 #######################################

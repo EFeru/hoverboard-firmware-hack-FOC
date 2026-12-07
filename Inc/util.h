@@ -22,6 +22,7 @@
 #define UTIL_H
 
 #include <stdint.h>
+#include <stdbool.h>
 
 
 // Rx Structures USART
@@ -70,7 +71,7 @@ typedef struct {
 // Initialization Functions
 void BLDC_Init(void);
 void Input_Lim_Init(void);
-void Input_Init(void);
+bool Input_Init(void);
 void UART_DisableRxErrors(UART_HandleTypeDef *huart);
 
 // General Functions
@@ -80,8 +81,10 @@ void beepLong(uint8_t freq);
 void beepShort(uint8_t freq);
 void beepShortMany(uint8_t cnt, int8_t dir);
 void calcAvgSpeed(void);
+#ifndef BALL_PIT_USART
 void adcCalibLim(void);
 void updateCurSpdLim(void);
+#endif
 void standstillHold(void);
 void electricBrake(uint16_t speedBlend, uint8_t reverseDir);
 void cruiseControl(uint8_t button);

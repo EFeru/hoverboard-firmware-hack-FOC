@@ -160,6 +160,13 @@
 #define CTRL_TYP_SEL    FOC_CTRL        // [-] Control type selection: COM_CTRL, SIN_CTRL, FOC_CTRL (default)
 #ifdef BALL_PIT_USART
   #include "wheel_limits.h"
+  #include "ball_pit_settings.h"
+  #ifndef BALL_PIT_ALLOW_EMPTY_SETTINGS
+    #define BALL_PIT_ALLOW_EMPTY_SETTINGS 0  // Only for a donor commissioned with documented empty storage.
+  #endif
+  #if BALL_PIT_ALLOW_EMPTY_SETTINGS != 0 && BALL_PIT_ALLOW_EMPTY_SETTINGS != 1
+    #error BALL_PIT_ALLOW_EMPTY_SETTINGS must be 0 or 1.
+  #endif
   #define CTRL_MOD_REQ  SPD_MODE
   #define N_MOT_MAX     BALL_PIT_MAX_RPM
 #else
@@ -341,8 +348,13 @@
   // #define FEEDBACK_SERIAL_USART3      // right sensor board cable, disable if I2C (nunchuk or lcd) is used!
  
   // #define DUAL_INPUTS                 //  UART*(Primary) + SIDEBOARD(Auxiliary). Uncomment this to use Dual-inputs
-  #define PRI_INPUT1             3, -1000, 0, 1000, 0     // TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
-  #define PRI_INPUT2             3, -1000, 0, 1000, 0     // TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+  #ifdef BALL_PIT_USART
+    #define PRI_INPUT1 BALL_PIT_UART_AXIS
+    #define PRI_INPUT2 BALL_PIT_UART_AXIS
+  #else
+    #define PRI_INPUT1           3, -1000, 0, 1000, 0     // TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+    #define PRI_INPUT2           3, -1000, 0, 1000, 0
+  #endif
   #ifdef DUAL_INPUTS
     #define FLASH_WRITE_KEY      0x1102  // Flash memory writing key. Change this key to ignore the input calibrations from the flash memory and use the ones in config.h
     // #define SIDEBOARD_SERIAL_USART2 1   // left sideboard

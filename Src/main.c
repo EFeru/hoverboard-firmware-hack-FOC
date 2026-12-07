@@ -227,12 +227,10 @@ int main(void) {
 
   HAL_GPIO_WritePin(OFF_PORT, OFF_PIN, GPIO_PIN_SET);   // Activate Latch
   Input_Lim_Init();   // Input Limitations Init
-  Input_Init();       // Input Init
-
 #ifdef BALL_PIT_USART
-  rtP_Left.n_max = MIN(rtP_Left.n_max, BALL_PIT_MAX_RPM * 16);
-  rtP_Right.n_max = MIN(rtP_Right.n_max, BALL_PIT_MAX_RPM * 16);
-  bool limits_ready = wheel_limits_init(&wheel_limits, rtP_Left.n_max, rtP_Right.n_max);
+  const bool limits_ready = Input_Init() && wheel_limits_init(&wheel_limits, rtP_Left.n_max, rtP_Right.n_max);
+#else
+  Input_Init();
 #endif
 
   HAL_ADC_Start(&hadc1);
