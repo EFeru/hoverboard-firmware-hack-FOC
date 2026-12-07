@@ -291,7 +291,7 @@ int main(void) {
       // ####### MOTOR ENABLING: Only if the initial input is very small (for SAFETY) #######
       if (enable == 0 && !rtY_Left.z_errCode && !rtY_Right.z_errCode &&
           #ifdef BALL_PIT_USART
-          limits_ready &&
+          limits_ready && !timeoutFlgSerial &&
           #endif
           ABS(input1[inIdx].cmd) < 50 && ABS(input2[inIdx].cmd) < 50){
         beepShort(6);                     // make 2 beeps indicating the motor enable

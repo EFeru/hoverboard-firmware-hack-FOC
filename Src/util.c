@@ -52,6 +52,9 @@ extern uint8_t buzzerFreq;              // global variable for the buzzer pitch.
 extern uint8_t buzzerPattern;           // global variable for the buzzer pattern. can be 1, 2, 3, 4, 5, 6, 7...
 
 extern uint8_t enable;                  // global variable for motor enable
+#ifdef BALL_PIT_USART
+extern volatile int pwml, pwmr;         // Last applied commands to the two speed controllers.
+#endif
 
 extern uint8_t nunchuk_data[6];
 extern volatile uint32_t timeoutCntGen; // global counter for general timeout counter
@@ -973,7 +976,31 @@ void readInputRaw(void) {
     #endif
 }
 
- /*
+#ifdef BALL_PIT_USART
+static bool brakeOnSerialLoss(void) {
+    static enum { IDLE, BRAKING, SETTLING } state;
+    static uint32_t stillSince;
+    if ((!timeoutFlgSerial && state == IDLE) || ctrlModReq != SPD_MODE || !enable ||
+        rtY_Left.z_errCode || rtY_Right.z_errCode || timeoutFlgADC || timeoutFlgGen) {
+        state = IDLE;
+        return false;
+    }
+
+    uint32_t now = HAL_GetTick();
+    if (pwml || pwmr || rtY_Left.n_mot || rtY_Right.n_mot) {
+        state = BRAKING;
+    } else if (state != SETTLING) {
+        // A pivot can have zero average speed, and individual Hall estimates can briefly read zero.
+        state = SETTLING;
+        stillSince = now;
+    } else if (now - stillSince >= BALL_PIT_STOP_SETTLE_MS) {
+        state = IDLE;
+    }
+    return state != IDLE;
+}
+#endif
+
+/*
  * Function to handle the ADC, UART and General timeout (Nunchuk, PPM, PWM)
  */
 void handleTimeout(void) {
@@ -1064,9 +1091,16 @@ void handleTimeout(void) {
       }
     #endif
 
-    // In case of timeout bring the system to a Safe State
+    #ifdef BALL_PIT_USART
+    if (brakeOnSerialLoss()) {
+      // Both wheels stay in their existing speed mode, including if the UART reconnects.
+      ballPitHardStop = true;
+      input1[inIdx].cmd = 0;
+      input2[inIdx].cmd = 0;
+    } else
+    #endif
     if (timeoutFlgADC || timeoutFlgSerial || timeoutFlgGen) {
-      ctrlModReq  = OPEN_MODE;                                          // Request OPEN_MODE. This will bring the motor power to 0 in a controlled way
+      ctrlModReq = OPEN_MODE;
       input1[inIdx].cmd  = 0;
       input2[inIdx].cmd  = 0;
     } else {

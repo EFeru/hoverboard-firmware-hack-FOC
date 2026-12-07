@@ -161,6 +161,7 @@
 #ifdef BALL_PIT_USART
   #include "wheel_limits.h"
   #include "ball_pit_settings.h"
+  #define BALL_PIT_STOP_SETTLE_MS 500U   // Both wheel targets and Hall RPM must stay zero before releasing a link-loss brake.
   #ifndef BALL_PIT_ALLOW_EMPTY_SETTINGS
     #define BALL_PIT_ALLOW_EMPTY_SETTINGS 0  // Only for a donor commissioned with documented empty storage.
   #endif

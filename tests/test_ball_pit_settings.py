@@ -1,4 +1,5 @@
 """Exercise the actual boot gate, flash reader, UART receiver and final motor outputs in two ARM firmware images."""
+import math
 import struct
 import sys
 
@@ -84,15 +85,17 @@ class Image:
             assert all(s['p_paddr'] + s['p_filesz'] <= FLASH + PAGE0 for s in elf.iter_segments()
                        if s['p_type'] == 'PT_LOAD' and s['p_filesz'])
             dwarf = elf.get_dwarf_info()
-            var = next(d for cu in dwarf.iter_CUs() for d in cu.iter_DIEs()
-                       if d.tag == 'DW_TAG_variable' and d.attributes.get('DW_AT_name')
-                       and d.attributes['DW_AT_name'].value == b'rtP_Right')
-            while var.tag != 'DW_TAG_structure_type':
-                var = var.get_DIE_from_attribute('DW_AT_type')
             self.offsets = {}
-            for d in var.iter_children():
-                name = d.attributes['DW_AT_name'].value.decode()
-                if name in ('i_max', 'n_max'):
+            for variable, members in ((b'rtP_Right', ('i_max', 'n_max')), (b'rtY_Right', ('n_mot', 'z_errCode'))):
+                var = next(d for cu in dwarf.iter_CUs() for d in cu.iter_DIEs()
+                           if d.tag == 'DW_TAG_variable' and d.attributes.get('DW_AT_name')
+                           and d.attributes['DW_AT_name'].value == variable)
+                while var.tag != 'DW_TAG_structure_type':
+                    var = var.get_DIE_from_attribute('DW_AT_type')
+                for d in var.iter_children():
+                    name = d.attributes['DW_AT_name'].value.decode()
+                    if name not in members:
+                        continue
                     attr = d.attributes['DW_AT_data_member_location']
                     if attr.form.startswith('DW_FORM_block'):
                         op, = DWARFExprParser(dwarf.structs).parse_expr(attr.value)
@@ -186,6 +189,10 @@ class Image:
             return struct.unpack('<hh', cpu.mem_read(sym[var], 4))
         run(sym['main'], sym['readCommand'])
         dispatch = cpu.context_save()
+        if motion:  # power-up without a valid frame cannot energize either drive
+            run(sym['readCommand'], sym['wheel_limits_update'])
+            assert not cpu.mem_read(sym['enable'], 1)[0] and not cpu.mem_read(sym['ctrlModReq'], 1)[0]
+            cpu.context_restore(dispatch)
         command(0, 0)
         run(sym['readCommand'], sym['wheel_limits_update'])
         assert bool(cpu.mem_read(sym['enable'], 1)[0]) == (expected is not None)
@@ -230,12 +237,13 @@ class Image:
             # and decode their targets with the motor model's signed fixed-point conversion.
             gain = expected[1] * 32 // 125
             tick = 0
-            def cycle(steer, speed, header=0xabcd):
+            def cycle(steer=None, speed=0, header=0xabcd, dt=25):
                 nonlocal tick
-                tick += 25
+                tick = (tick + dt) & 0xffffffff
                 cpu.context_restore(dispatch)
                 cpu.mem_write(sym['uwTick'], struct.pack('<I', tick))
-                command(steer, speed, header)
+                if steer is not None:
+                    command(steer, speed, header)
                 run(sym['readCommand'], sym['sideboardLeds'])
                 left, right = (struct.unpack('<i', cpu.mem_read(sym[v], 4))[0] for v in ('pwml', 'pwmr'))
                 return (left * gain >> 8, -(right * gain >> 8))
@@ -260,6 +268,99 @@ class Image:
                     if wheels == (0, 0):
                         break
                 assert bounds[0] <= n <= bounds[1], (hex(header), n)
+
+            def mode():
+                return cpu.mem_read(sym['ctrlModReq'], 1)[0]
+
+            def measured(left, right):
+                for side, rpm in (('Left', left), ('Right', right)):
+                    cpu.mem_write(sym['rtY_' + side] + self.offsets['n_mot'], struct.pack('<h', rpm))
+
+            def lose_link(steer, speed):
+                for _ in range(520):
+                    start = cycle(steer, speed)
+                command(steer, speed)  # last good frame, just after the foreground ran
+                for n in range(160):
+                    if n == 80:
+                        command(0, 0, 0xabce, corrupt=True)
+                    assert cycle(dt=5) == start and mode() == 2
+                assert not cpu.mem_read(sym['timeoutFlgSerial'], 1)[0]
+                cycle(dt=5)  # 161st service, 805 ms since the last frame
+                assert cpu.mem_read(sym['timeoutFlgSerial'], 1)[0]
+                assert mode() == 2 and cpu.mem_read(sym['ballPitHardStop'], 1)[0], 'timeout must brake in speed mode'
+                assert signed_pair('input1')[1] == signed_pair('input2')[1] == 0
+                return start
+
+            measured(52, -52)
+            wheels = lose_link(0, 1000)
+            metres_per_second_per_q4 = math.pi * 0.254 / (60 * 16)
+            distance = 0.805 * wheels[0] * metres_per_second_per_q4
+            for n in range(1, 420):
+                previous = wheels
+                wheels = cycle(dt=5)  # silence throughout the full braking trajectory
+                assert mode() == 2 and 0 <= wheels[0] <= previous[0] and wheels[0] == wheels[1]
+                distance += 0.005 * (previous[0] + wheels[0]) / 2 * metres_per_second_per_q4
+                if wheels == (0, 0):
+                    break
+            assert 1850 <= n * 5 <= 2000, n  # hard profile; normal would take about 2.5 s
+            assert 1.20 < distance < 1.25, distance
+            print(f'Last Forward to zero target: {(805 + n * 5) / 1000:.3f} s, {distance:.3f} m commanded')
+            # A single slow wheel holds the brake even after a zero target; a brief zero is insufficient.
+            measured(0, -3)
+            for _ in range(120):
+                assert cycle(dt=5) == (0, 0) and mode() == 2
+            measured(0, 0)
+            for _ in range(80):
+                assert cycle(dt=5) == (0, 0) and mode() == 2
+            measured(1, 0)
+            assert cycle(dt=5) == (0, 0) and mode() == 2
+            measured(0, 0)
+            for _ in range(100):
+                assert cycle(dt=5) == (0, 0) and mode() == 2
+            assert cycle(dt=5) == (0, 0) and mode() == 0
+            measured(4, -4)  # pushing by hand in Freewheel cannot rearm the motor board
+            assert cycle(dt=5) == (0, 0) and mode() == 0
+            measured(0, 0)
+
+            # A live Forward received during a timed-out pivot must wait for both wheels to stop.
+            measured(2, 2)
+            start = lose_link(1000, 0)
+            assert start[0] == -start[1] and start[0] > 0
+            for _ in range(100):
+                wheels = cycle(0, 1000)
+                assert wheels[0] == -wheels[1] and mode() == 2
+            assert wheels == (0, 0)
+            measured(0, 0)
+            for _ in range(100):
+                wheels = cycle(0, 1000)
+            assert wheels[0] == wheels[1] and wheels[0] > 0
+
+            # A stop packet followed by silence must finish. Timeout escalates a normal stop in flight.
+            for header, time_range in ((0xabce, (1850, 2000)), (0xabcd, (2000, 2500))):
+                for _ in range(520):
+                    wheels = cycle(0, 1000)
+                assert wheels == (832, 832)
+                command(0, 0, header)
+                for n in range(1, 520):
+                    previous = wheels
+                    wheels = cycle(dt=5)
+                    assert mode() == 2 and wheels[0] == wheels[1] and 0 <= previous[0] - wheels[0] <= 19
+                    if n == 161:
+                        assert cpu.mem_read(sym['ballPitHardStop'], 1)[0]
+                    if wheels == (0, 0):
+                        break
+                assert time_range[0] <= n * 5 <= time_range[1], (hex(header), n)
+
+            # A motor fault takes precedence even while reverse timeout braking is active.
+            for _ in range(120):
+                cycle(dt=5)
+            assert mode() == 0
+            measured(-10, 10)
+            assert lose_link(0, -500) == (-167, -167)
+            cpu.mem_write(sym['rtY_Right'] + self.offsets['z_errCode'], b'\x01')
+            assert cycle(dt=5) == (0, 0) and mode() == 0
+            cpu.mem_write(sym['rtY_Right'] + self.offsets['z_errCode'], b'\x00')
+            assert cycle(dt=5) == (0, 0) and mode() == 0
         if 'saveConfig' in sym:
             call('saveConfig')
         assert bytes(cpu.mem_read(FLASH+PAGE0, len(BLANK)-PAGE0)) == data[PAGE0:]
