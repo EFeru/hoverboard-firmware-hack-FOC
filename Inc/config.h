@@ -162,6 +162,7 @@
   #include "wheel_limits.h"
   #include "ball_pit_settings.h"
   #define BALL_PIT_STOP_SETTLE_MS 500U   // Both wheel targets and Hall RPM must stay zero before releasing a link-loss brake.
+  #define BALL_PIT_FEEDBACK_RELEASED 0x8000U  // High bit of the 16-bit feedback LED word.
   #ifndef BALL_PIT_ALLOW_EMPTY_SETTINGS
     #define BALL_PIT_ALLOW_EMPTY_SETTINGS 0  // Only for a donor commissioned with documented empty storage.
   #endif

@@ -1,4 +1,4 @@
-"""PlatformIO ST-LINK upload for BALL_PIT_USART. Preserve a verified full donor readback."""
+"""Guarded ST-LINK upload for BALL_PIT_USART. Preserve a verified full donor readback."""
 import os
 import shlex
 import struct
@@ -40,12 +40,15 @@ def candidate(path):
         return image, key, allow_empty
 
 
-def upload(elf, openocd, scripts, backups):
+def upload(elf, openocd='openocd', scripts=None, backups=ROOT/'.donor-backups'):
     image, key, allow_empty = candidate(elf)
     backups.mkdir(mode=0o700, exist_ok=True)
     backup = Path(tempfile.mkdtemp(prefix='donor-', dir=backups))
     print(f'Donor backup: {backup / "donor.bin"}', flush=True)
-    board = [openocd, '-s', scripts, '-f', 'interface/stlink.cfg', '-f', 'target/stm32f1x.cfg']
+    board = [openocd]
+    if scripts:
+        board.extend(['-s', scripts])
+    board.extend(['-f', 'interface/stlink.cfg', '-f', 'target/stm32f1x.cfg'])
     probe = 'init; reset halt; if {[lindex [read_memory 0x1ffff7e0 16 1] 0] != 256} {error {Expected a 256 KiB donor}}; '
     verify_backup = 'verify_image donor.bin 0x08000000 bin; '
     def run_board(commands):
@@ -71,4 +74,4 @@ def upload(elf, openocd, scripts, backups):
 
 
 if __name__ == '__main__':
-    upload(*sys.argv[1:], ROOT/'.donor-backups')
+    upload(*sys.argv[1:])

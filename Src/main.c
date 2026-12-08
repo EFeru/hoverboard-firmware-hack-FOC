@@ -179,6 +179,7 @@ static uint16_t rate = RATE; // Adjustable rate to support multiple drive modes 
 
 #ifdef BALL_PIT_USART
   extern uint8_t ctrlModReq;
+  extern DW rtDW_Left, rtDW_Right;
   static WheelLimits wheel_limits;
   #ifdef BALL_PIT_RAMP_TRACE
     // Travel-direction requests in Q4 RPM and final signed FOC input commands.
@@ -581,6 +582,12 @@ int main(void) {
     // ####### FEEDBACK SERIAL OUT #######
     #if defined(FEEDBACK_SERIAL_USART2) || defined(FEEDBACK_SERIAL_USART3)
       if (main_loop_counter % 2 == 0) {    // Send data periodically every 10 ms
+        uint16_t releaseFlag = 0;
+        #ifdef BALL_PIT_USART
+          if (timeoutFlgSerial && ctrlModReq == OPEN_MODE && enable && !rtY_Left.z_errCode && !rtY_Right.z_errCode &&
+              rtDW_Left.z_ctrlMod == OPEN_MODE && rtDW_Right.z_ctrlMod == OPEN_MODE)
+            releaseFlag = BALL_PIT_FEEDBACK_RELEASED;
+        #endif
         Feedback.start	        = (uint16_t)SERIAL_START_FRAME;
         Feedback.cmd1           = (int16_t)input1[inIdx].cmd;
         Feedback.cmd2           = (int16_t)input2[inIdx].cmd;
@@ -595,7 +602,7 @@ int main(void) {
 
         #if defined(FEEDBACK_SERIAL_USART2)
           if(__HAL_DMA_GET_COUNTER(huart2.hdmatx) == 0) {
-            Feedback.cmdLed     = (uint16_t)sideboard_leds_L;
+            Feedback.cmdLed     = sideboard_leds_L | releaseFlag;
             Feedback.checksum   = (uint16_t)(Feedback.start ^ Feedback.cmd1 ^ Feedback.cmd2 ^ Feedback.speedR_meas ^ Feedback.speedL_meas
 #ifdef ENABLE_ODOMETRY
                                            ^ Feedback.wheelR_cnt ^ Feedback.wheelL_cnt
@@ -607,7 +614,7 @@ int main(void) {
         #endif
         #if defined(FEEDBACK_SERIAL_USART3)
           if(__HAL_DMA_GET_COUNTER(huart3.hdmatx) == 0) {
-            Feedback.cmdLed     = (uint16_t)sideboard_leds_R;
+            Feedback.cmdLed     = sideboard_leds_R | releaseFlag;
             Feedback.checksum   = (uint16_t)(Feedback.start ^ Feedback.cmd1 ^ Feedback.cmd2 ^ Feedback.speedR_meas ^ Feedback.speedL_meas
 #ifdef ENABLE_ODOMETRY
                                            ^ Feedback.wheelR_cnt ^ Feedback.wheelL_cnt

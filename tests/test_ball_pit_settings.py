@@ -6,7 +6,7 @@ import sys
 from elftools.dwarf.dwarf_expr import DWARFExprParser
 from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_MCLASS, UC_MODE_THUMB
-from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_SP
+from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R12, UC_ARM_REG_SP
 
 FLASH, RAM = 0x08000000, 0x20000000
 PAGE0, ERASE1, HEADER1, JOURNAL1 = 0x10000, 0x18000, 0x20000, 0x30000
@@ -86,7 +86,8 @@ class Image:
                        if s['p_type'] == 'PT_LOAD' and s['p_filesz'])
             dwarf = elf.get_dwarf_info()
             self.offsets = {}
-            for variable, members in ((b'rtP_Right', ('i_max', 'n_max')), (b'rtY_Right', ('n_mot', 'z_errCode'))):
+            for variable, members in ((b'rtP_Right', ('i_max', 'n_max')), (b'rtY_Right', ('n_mot', 'z_errCode')),
+                                      (b'rtDW_Right', ('z_ctrlMod',)), (b'huart2', ('hdmatx',))):
                 var = next(d for cu in dwarf.iter_CUs() for d in cu.iter_DIEs()
                            if d.tag == 'DW_TAG_variable' and d.attributes.get('DW_AT_name')
                            and d.attributes['DW_AT_name'].value == variable)
@@ -272,6 +273,27 @@ class Image:
             def mode():
                 return cpu.mem_read(sym['ctrlModReq'], 1)[0]
 
+            def release_reported(left_mode, right_mode):
+                # Sample the actual outgoing UART frame. The simulated PWM interrupts supply each motor's mode.
+                probe = self.cpu(BLANK)
+                for reg in (*range(UC_ARM_REG_R0, UC_ARM_REG_R12 + 1), UC_ARM_REG_SP, UC_ARM_REG_LR):
+                    probe.reg_write(reg, cpu.reg_read(reg))
+                probe.mem_write(RAM, bytes(cpu.mem_read(RAM, 48 * 1024)))
+                for side, actual_mode in (('Left', left_mode), ('Right', right_mode)):
+                    probe.mem_write(sym['rtDW_' + side] + self.offsets['z_ctrlMod'], bytes([actual_mode]))
+                probe.mem_write(sym['huart2'] + self.offsets['hdmatx'], struct.pack('<I', RAM + 0xa800))
+                probe.mem_write(RAM + 0xa800, struct.pack('<I', 0x40020000))  # idle DMA channel
+                probe.mem_write(sym['main_loop_counter'], bytes(4))
+                send = sym['HAL_UART_Transmit_DMA'] & ~1
+                probe.emu_start(sym['sideboardLeds'] | 1, send, count=20000)
+                assert probe.reg_read(UC_ARM_REG_PC) == send and probe.reg_read(REGS[2]) == 18
+                words = struct.unpack('<9H', probe.mem_read(probe.reg_read(REGS[1]), 18))
+                checksum = 0
+                for word in words:
+                    checksum ^= word
+                assert words[0] == 0xabcd and checksum == 0
+                return bool(words[7] & 0x8000)
+
             def measured(left, right):
                 for side, rpm in (('Left', left), ('Right', right)):
                     cpu.mem_write(sym['rtY_' + side] + self.offsets['n_mot'], struct.pack('<h', rpm))
@@ -317,7 +339,14 @@ class Image:
             measured(0, 0)
             for _ in range(100):
                 assert cycle(dt=5) == (0, 0) and mode() == 2
+            assert not release_reported(0, 0)
             assert cycle(dt=5) == (0, 0) and mode() == 0
+            assert not release_reported(0, 2)
+            assert not release_reported(2, 0)
+            assert release_reported(0, 0), 'missing wheel-board release confirmation'
+            cpu.mem_write(sym['rtY_Right'] + self.offsets['z_errCode'], b'\x01')
+            assert not release_reported(0, 0)
+            cpu.mem_write(sym['rtY_Right'] + self.offsets['z_errCode'], b'\x00')
             measured(4, -4)  # pushing by hand in Freewheel cannot rearm the motor board
             assert cycle(dt=5) == (0, 0) and mode() == 0
             measured(0, 0)
