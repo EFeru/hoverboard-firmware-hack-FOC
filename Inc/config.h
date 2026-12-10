@@ -64,6 +64,7 @@
  * 1 - Alternate board type with different pin mapping for DCLINK, Buzzer and ON/OFF, Button and Charger
 */
 #define BOARD_VARIANT           0         // change if board with alternate pin mapping
+// #define POWER_LATCH_ACTIVE_LOW        // Uncomment if the board's power latch is enabled by a low GPIO level
 // ######################## END OF BOARD VARIANT ###############################
 
 // ############################### BATTERY ###############################
